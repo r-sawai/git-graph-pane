@@ -1,10 +1,11 @@
-// worktree-pane: the commit history of the session's repository as a graph, in
-// a pane beside the chat, like `git log --graph`. Each commit: its lane in the
-// graph, short hash, branches and tags on it, subject and age. Refreshed when a
-// session starts, after each turn, after a command or worktree tool runs, once
-// a minute, and on the pane's buttons.
+// git-graph-pane: the commit history of the session's repository as a graph,
+// in a pane beside the chat. Each row: the commit's dot on its lane with the
+// lines through it, branch and tag pills, subject, author and age. Refreshed
+// when a session starts, after each turn, after a command or worktree tool
+// runs, once a minute, and on the pane's buttons.
 
 import type { EngineInterface, Register } from 'claude-code'
+import { layout, rowSvg, graphWidth, ROW_H, type Row } from './graph'
 
 const PANE = 'git-graph'
 const TITLE = 'Git graph'
@@ -13,22 +14,33 @@ const COMMAND = 'gitgraph'
 const REFRESH_AFTER = new Set(['Bash', 'PowerShell', 'EnterWorktree', 'ExitWorktree'])
 // How many commits the graph shows.
 const LIMIT = 80
-// Lane colors, by graph column.
-const LANES = ['#7aa2f7', '#9ece6a', '#e0af68', '#bb9af7', '#7dcfff', '#f7768e']
+// Lane colors.
+const LANES = ['#7aa2f7', '#9ece6a', '#e0af68', '#bb9af7', '#7dcfff', '#f7768e', '#73daca', '#ff9e64']
+// A pill's text color; its background is the same with alpha.
+const REF_COLOR: Record<Ref['kind'], string> = {
+  head: '#9ece6a',
+  local: '#7dcfff',
+  remote: '#f7768e',
+  tag: '#e0af68',
+}
 
-// Field separators in git's output: a record mark before the commit's fields
-// (everything before it on the line is the graph), and a unit mark between them.
-const RS = '\x1e'
 const US = '\x1f'
 
 type Ref = { name: string; kind: 'head' | 'local' | 'remote' | 'tag' }
-type Line =
-  | { graph: string } // a graph-only row joining or splitting lanes
-  | { graph: string; hash: string; refs: Ref[]; subject: string; age: string }
+type Entry = { hash: string; parents: string[]; refs: Ref[]; subject: string; author: string; age: string }
 
 type View =
   | { kind: 'none'; why: string }
-  | { kind: 'graph'; repo: string; branch: string; lines: Line[]; isAll: boolean }
+  | {
+      kind: 'graph'
+      repo: string
+      branch: string
+      head: string
+      entries: Entry[]
+      rows: Row[]
+      lanes: number
+      isAll: boolean
+    }
 
 let view: View = { kind: 'none', why: 'Reading…' }
 let isAll = true
@@ -55,19 +67,22 @@ function parseRefs(d: string, remotes: string[]): Ref[] {
   return refs.filter(r => !r.name.endsWith('/HEAD'))
 }
 
-function parseLog(out: string, remotes: string[]): Line[] {
-  const lines: Line[] = []
+function parseLog(out: string, remotes: string[]): Entry[] {
+  const entries: Entry[] = []
   for (const raw of out.split(/\r?\n/)) {
-    if (!raw.trim()) continue
-    const at = raw.indexOf(RS)
-    if (at < 0) {
-      lines.push({ graph: raw.trimEnd() })
-      continue
-    }
-    const [hash = '', d = '', subject = '', age = ''] = raw.slice(at + 1).split(US)
-    lines.push({ graph: raw.slice(0, at), hash, refs: parseRefs(d, remotes), subject, age })
+    if (!raw.includes(US)) continue
+    const [hash = '', parents = '', d = '', subject = '', author = '', age = ''] = raw.split(US)
+    entries.push({ hash, parents: parents.split(' ').filter(Boolean), refs: parseRefs(d, remotes), subject, author, age })
   }
-  return lines
+  return entries
+}
+
+// "3 hours ago" → "3h"
+function shortAge(age: string) {
+  const m = /^(\d+) (second|minute|hour|day|week|month|year)s? ago$/.exec(age)
+  if (!m) return age.replace(/ ago$/, '')
+  const unit = { second: 's', minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'mo', year: 'y' }[m[2] ?? ''] ?? ''
+  return `${m[1]}${unit}`
 }
 
 async function refresh($: EngineInterface) {
@@ -78,28 +93,36 @@ async function refresh($: EngineInterface) {
   refreshing = true
   try {
     const cwd = await $.session.cwd()
-    const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd, timeoutMs: 10_000 })
+    const run = (args: string[]) => $.process.run(['git', '-c', 'core.quotepath=off', ...args], { cwd, timeoutMs: 15_000 })
+    const top = await run(['rev-parse', '--show-toplevel'])
     if (top.exitCode !== 0) {
       view = { kind: 'none', why: 'This session’s folder is not in a git repository.' }
       return
     }
-    const head = await $.process.run(['git', 'branch', '--show-current'], { cwd, timeoutMs: 10_000 })
-    const remote = await $.process.run(['git', 'remote'], { cwd, timeoutMs: 10_000 })
+    const [branch, head, remote] = await Promise.all([
+      run(['branch', '--show-current']),
+      run(['rev-parse', 'HEAD']),
+      run(['remote']),
+    ])
     const remotes = remote.exitCode === 0 ? remote.stdout.split(/\r?\n/).filter(Boolean) : []
-    const args = ['git', '-c', 'core.quotepath=off', 'log', '--graph', '--color=never', `-n${LIMIT}`]
+    const args = ['log', '--topo-order', `-n${LIMIT}`, `--format=%H${US}%P${US}%D${US}%s${US}%an${US}%cr`]
     if (isAll) args.push('--all')
-    args.push(`--format=${RS}%h${US}%D${US}%s${US}%cr`)
-    const log = await $.process.run(args, { cwd, timeoutMs: 15_000 })
+    const log = await run(args)
     if (log.exitCode !== 0) {
       const why = log.stderr.trim().split('\n')[0] ?? ''
       view = { kind: 'none', why: /does not have any commits/.test(why) ? 'No commits yet.' : `git log failed: ${why}` }
       return
     }
+    const entries = parseLog(log.stdout, remotes)
+    const { rows, width } = layout(entries)
     view = {
       kind: 'graph',
       repo: base(top.stdout.trim()),
-      branch: head.stdout.trim(),
-      lines: parseLog(log.stdout, remotes),
+      branch: branch.stdout.trim(),
+      head: head.stdout.trim(),
+      entries,
+      rows,
+      lanes: width,
       isAll,
     }
   } catch (err) {
@@ -116,13 +139,6 @@ async function refresh($: EngineInterface) {
       void refresh($)
     }
   }
-}
-
-const REF_COLOR: Record<Ref['kind'], string> = {
-  head: '#9ece6a',
-  local: '#7dcfff',
-  remote: '#f7768e',
-  tag: '#e0af68',
 }
 
 export const register: Register = on => {
@@ -166,7 +182,7 @@ export const register: Register = on => {
             return refresh($)
           }}
         >
-          {isAll ? 'Current branch only' : 'All branches'}
+          {isAll ? 'This branch' : 'All branches'}
         </Button>
       </Box>
     )
@@ -179,56 +195,68 @@ export const register: Register = on => {
       )
     }
 
-    // The graph, one colored run per lane: git draws lane n at column 2n
-    // (its slants at the odd columns between).
-    const graph = (g: string) => {
-      const runs: { text: string; lane: number }[] = []
-      for (let i = 0; i < g.length; i++) {
-        const lane = Math.floor(i / 2)
-        const last = runs[runs.length - 1]
-        if (last && last.lane === lane) last.text += g[i]
-        else runs.push({ text: g[i] ?? '', lane })
-      }
-      return runs.map((r, i) => (
-        <Text key={`g${i}`} color={r.text.trim() ? LANES[r.lane % LANES.length] : undefined}>
-          {r.text}
-        </Text>
-      ))
-    }
-
-    const rows = view.lines.map((l, i) => {
-      if (!('hash' in l)) {
-        return (
-          <Text key={`l${i}`} mono wrap="clip">
-            {graph(l.graph)}
-          </Text>
-        )
-      }
+    const { entries, rows, lanes, head } = view
+    const width = graphWidth(lanes)
+    // The terminal draws no Svg: there each row's dot is a plain ● or ◉.
+    const isDrawn = e.surface === 'desktop' || e.surface === 'mobile'
+    const Svg = isDrawn ? $.ui.resolve(e).Svg : undefined
+    const list = entries.map((c, i) => {
+      const row = rows[i]
+      if (!row) return null
+      const isHead = c.hash === head
       return (
-        <Text key={`l${i}`} mono wrap="truncate-end">
-          {graph(l.graph)}
-          <Text dimColor>{l.hash} </Text>
-          {l.refs.map(r => (
-            <Text key={r.name} color={REF_COLOR[r.kind]} weight={r.kind === 'head' ? 'bold' : 'regular'}>
-              {r.kind === 'tag' ? `[${r.name}]` : `(${r.name})`}{' '}
+        <Box
+          key={c.hash}
+          flexDirection="row"
+          alignItems="center"
+          gap={1}
+          paddingRight={1}
+          hover={{ backgroundColor: '#ffffff10' }}
+        >
+          {Svg ? (
+            <Svg source={rowSvg(row, lanes, LANES, isHead)} alt="" width={width} height={ROW_H} />
+          ) : (
+            <Text color={LANES[row.lane % LANES.length]}>{isHead ? '◉' : '●'}</Text>
+          )}
+          <Box flexDirection="row" alignItems="center" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
+            {c.refs.map(r => (
+              <Box key={r.name} flexShrink={0} paddingX={1} backgroundColor={`${REF_COLOR[r.kind]}26`}>
+                <Text size="footnote" weight="medium" color={REF_COLOR[r.kind]} wrap="truncate-end">
+                  {r.kind === 'tag' ? `🏷 ${r.name}` : r.name}
+                </Text>
+              </Box>
+            ))}
+            <Text wrap="truncate-end" weight={isHead ? 'semibold' : 'regular'}>
+              {c.subject}
             </Text>
-          ))}
-          <Text>{l.subject}</Text>
-          <Text dimColor> · {l.age}</Text>
-        </Text>
+          </Box>
+          <Box flexShrink={0} flexDirection="row" gap={1}>
+            <Text size="footnote" dimColor wrap="truncate-end">
+              {c.author}
+            </Text>
+            <Text size="footnote" dimColor mono tabular>
+              {shortAge(c.age)}
+            </Text>
+            <Text size="footnote" dimColor mono>
+              {c.hash.slice(0, 7)}
+            </Text>
+          </Box>
+        </Box>
       )
     })
 
     return (
       <Box flexDirection="column" gap={1}>
-        <Box flexDirection="row" gap={1}>
-          <Text weight="semibold">{view.repo}</Text>
-          <Text dimColor>
-            {view.branch ? `on ${view.branch}` : 'detached HEAD'} · {view.isAll ? 'all branches' : 'this branch'}
-          </Text>
+        <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1}>
+          <Box flexDirection="row" alignItems="center" gap={1}>
+            <Text weight="semibold">{view.repo}</Text>
+            <Text size="footnote" dimColor>
+              {view.branch ? `on ${view.branch}` : 'detached HEAD'} · {view.isAll ? 'all branches' : 'this branch'}
+            </Text>
+          </Box>
+          {buttons}
         </Box>
-        {buttons}
-        <Box flexDirection="column">{rows}</Box>
+        <Box flexDirection="column">{list}</Box>
       </Box>
     )
   })

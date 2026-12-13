@@ -4,19 +4,21 @@ Reply to the user in Japanese.
 
 ## What this is
 
-A Claude Code mod (plugin with a hooks module) that shows the commit graph of the session's repository in a pane (`git log --graph`). The name is from its first version, which listed worktrees. It is independent of `violet-ridge`.
+A Claude Code mod (plugin with a hooks module) that shows the commit graph of the session's repository in a pane, drawn as SVG lanes. It is independent of `violet-ridge`. Its first version (as `worktree-pane`) listed worktrees.
 
 | File | Role |
 | --- | --- |
 | `.claude-plugin/plugin.json` | Manifest; bump `version` on every change you ship |
-| `.claude-plugin/marketplace.json` | Lets `claude plugin marketplace add r-sawai/worktree-pane` find it |
+| `.claude-plugin/marketplace.json` | Lets `claude plugin marketplace add r-sawai/git-graph-pane` find it |
 | `hooks/hooks.json` | `{ "modules": ["./register.tsx"] }` |
-| `hooks/register.tsx` | Everything: git calls, refresh, `/gitgraph`, the pane's render |
+| `hooks/register.tsx` | git calls, refresh, `/gitgraph`, the pane's render |
+| `hooks/graph.ts` | Pure lane layout (`layout`) and one row's SVG (`rowSvg`) |
 
 ## How it works
 
-- `refresh($)` runs `git rev-parse --show-toplevel` in `$.session.cwd()`, then `git branch --show-current`, `git remote`, and `git log --graph -n80 [--all]` with a format that puts `\x1e` before the commit's fields and `\x1f` between them. Everything before `\x1e` on a line is the graph; lines without it are graph-only rows. It keeps one module-level `view` and calls `$.ui.invalidate('ui.render')`.
-- The render colors the graph per lane (git draws lane n at column 2n) and renders each line as one mono `Text` with nested colored `Text` runs.
+- `refresh($)` runs `git rev-parse --show-toplevel` in `$.session.cwd()`, then `git branch --show-current`, `git rev-parse HEAD`, `git remote`, and `git log --topo-order -n80 [--all]` with `%H %P %D %s %an %cr` joined by `\x1f`. It keeps one module-level `view` and calls `$.ui.invalidate('ui.render')`.
+- `layout()` assigns lanes from parents (children first). Each row gets the commit's lane, the edges of its top half (lines arriving or merging into the dot) and of its bottom half (lines leaving, branching to other parents). `rowSvg()` draws one row `ROW_H` px tall, so the rows stack into one continuous graph.
+- Each row is a Box: the row's Svg, ref pills (a Box with a translucent background), the subject, then author, age and hash. Only desktop and mobile draw Svg; the terminal gets a colored ● instead.
 - Refs are remote when they start with a remote's name (local branches can contain `/`).
 - Refresh triggers: `session.start`, `turn.complete`, `tool.call` for tools in `REFRESH_AFTER`, a 60 s clock, the buttons, `/gitgraph`.
 - The first refresh that finds a repository opens the pane (`autoOpened`). An unasked open is drawn only from 144 columns (110 once the person opened it themselves); below that it waits undrawn.
@@ -25,6 +27,7 @@ A Claude Code mod (plugin with a hooks module) that shows the commit graph of th
 
 - The `claude` on PATH is an old CLI (2.1.289). Its validator rejects a mod that hooks events it does not know, and event names must be string literals. Stick to `session.start`, `turn.complete`, `tool.call`, `command.run`, `ui.render`.
 - The module has no Node or DOM. Use `$.process.run`, `$.clock`, `$.session`.
+- An Svg whose source changes may blink; keep each row's source stable when nothing changed.
 
 ## Checks
 
@@ -39,4 +42,4 @@ claude plugin validate .
 
 1. Bump `version` in `.claude-plugin/plugin.json`.
 2. Commit and push to `main`.
-3. `claude plugin marketplace update worktree-pane` then `claude plugin update worktree-pane@worktree-pane`.
+3. `claude plugin marketplace update git-graph-pane` then `claude plugin update git-graph-pane@git-graph-pane`.
