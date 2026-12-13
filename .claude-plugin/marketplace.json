@@ -1,0 +1,5 @@
+{
+  "name": "worktree-pane",
+  "owner": { "name": "r-sawai" },
+  "plugins": [{ "name": "worktree-pane", "source": "./" }]
+}

@@ -1,0 +1,1 @@
+{ "name": "worktree-pane", "version": "0.1.0", "description": "A pane beside the chat listing the git worktrees of the session's repository: branch, changes, ahead/behind, and which one the session is in" }
