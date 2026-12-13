@@ -1,90 +1,73 @@
-// worktree-pane: the git worktrees of the session's repository, in a pane
-// beside the chat. Each row: the branch (or a detached commit), how many files
-// are changed, how far it is ahead of or behind its upstream, and its folder.
-// The one the session is in is marked. Refreshed when a session starts, after
-// each turn, after a command or worktree tool runs, once a minute, and on the
-// pane's Refresh button.
+// worktree-pane: the commit history of the session's repository as a graph, in
+// a pane beside the chat, like `git log --graph`. Each commit: its lane in the
+// graph, short hash, branches and tags on it, subject and age. Refreshed when a
+// session starts, after each turn, after a command or worktree tool runs, once
+// a minute, and on the pane's buttons.
 
 import type { EngineInterface, Register } from 'claude-code'
 
-const PANE = 'worktrees'
-const TITLE = 'Worktrees'
-const COMMAND = 'worktrees'
-// Tools that can add, move or remove a worktree, or change one's files.
-const REFRESH_AFTER = new Set(['Bash', 'PowerShell', 'EnterWorktree', 'ExitWorktree', 'Edit', 'Write'])
-// At most this many worktrees get a status read (one git call each).
-const MAX_STATUS = 20
+const PANE = 'git-graph'
+const TITLE = 'Git graph'
+const COMMAND = 'gitgraph'
+// Tools that can commit, switch branches or move a worktree.
+const REFRESH_AFTER = new Set(['Bash', 'PowerShell', 'EnterWorktree', 'ExitWorktree'])
+// How many commits the graph shows.
+const LIMIT = 80
+// Lane colors, by graph column.
+const LANES = ['#7aa2f7', '#9ece6a', '#e0af68', '#bb9af7', '#7dcfff', '#f7768e']
 
-type Tree = {
-  path: string
-  branch?: string // short name; absent when detached
-  head: string // short commit
-  isBare: boolean
-  isLocked: boolean
-  isPrunable: boolean
-  changed?: number // files changed or untracked
-  ahead?: number
-  behind?: number
-}
+// Field separators in git's output: a record mark before the commit's fields
+// (everything before it on the line is the graph), and a unit mark between them.
+const RS = '\x1e'
+const US = '\x1f'
+
+type Ref = { name: string; kind: 'head' | 'local' | 'remote' | 'tag' }
+type Line =
+  | { graph: string } // a graph-only row joining or splitting lanes
+  | { graph: string; hash: string; refs: Ref[]; subject: string; age: string }
 
 type View =
-  | { kind: 'none'; why: string } // not a repository, or git failed
-  | { kind: 'trees'; repo: string; here: string; trees: Tree[]; at: number }
+  | { kind: 'none'; why: string }
+  | { kind: 'graph'; repo: string; branch: string; lines: Line[]; isAll: boolean }
 
 let view: View = { kind: 'none', why: 'Reading…' }
+let isAll = true
 let refreshing = false
 let again = false
-// The pane opens by itself once, the first time a refresh finds a repository
-// (at the start, or later when the session moves into one). A pane the person
-// then closes stays closed until they ask for it.
+// The pane opens by itself once, the first time a refresh finds a repository.
+// A pane the person then closes stays closed until they ask for it.
 let autoOpened = false
 
-// Windows paths come back from git with forward slashes; compare them as such,
-// case aside.
-const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 const base = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() ?? p
 
-function parseList(out: string): Tree[] {
-  const trees: Tree[] = []
-  for (const block of out.split(/\r?\n\r?\n/)) {
-    const lines = block.split(/\r?\n/).filter(Boolean)
-    if (!lines.length) continue
-    const t: Tree = { path: '', head: '', isBare: false, isLocked: false, isPrunable: false }
-    for (const line of lines) {
-      const [key, ...rest] = line.split(' ')
-      const value = rest.join(' ')
-      if (key === 'worktree') t.path = value
-      else if (key === 'HEAD') t.head = value.slice(0, 7)
-      else if (key === 'branch') t.branch = value.replace(/^refs\/heads\//, '')
-      else if (key === 'bare') t.isBare = true
-      else if (key === 'locked') t.isLocked = true
-      else if (key === 'prunable') t.isPrunable = true
-    }
-    if (t.path) trees.push(t)
+// A ref is a remote one when it starts with a remote's name; local branch
+// names can hold a slash too (claude/xyz).
+function parseRefs(d: string, remotes: string[]): Ref[] {
+  const refs: Ref[] = []
+  for (const part of d.split(', ').map(s => s.trim()).filter(Boolean)) {
+    if (part.startsWith('HEAD -> ')) refs.push({ name: part.slice(8), kind: 'head' })
+    else if (part === 'HEAD') refs.push({ name: 'HEAD', kind: 'head' })
+    else if (part.startsWith('tag: ')) refs.push({ name: part.slice(5), kind: 'tag' })
+    else if (remotes.some(r => part.startsWith(`${r}/`))) refs.push({ name: part, kind: 'remote' })
+    else refs.push({ name: part, kind: 'local' })
   }
-  return trees
+  // origin/HEAD only repeats where the default branch is.
+  return refs.filter(r => !r.name.endsWith('/HEAD'))
 }
 
-async function readStatus($: EngineInterface, t: Tree) {
-  if (t.isBare || t.isPrunable) return
-  try {
-    const r = await $.process.run(['git', '-C', t.path, 'status', '--porcelain=v2', '--branch'], { timeoutMs: 10_000 })
-    if (r.exitCode !== 0) return
-    let changed = 0
-    for (const line of r.stdout.split(/\r?\n/)) {
-      if (!line) continue
-      if (line.startsWith('# branch.ab ')) {
-        const m = /\+(\d+) -(\d+)/.exec(line)
-        if (m) {
-          t.ahead = Number(m[1])
-          t.behind = Number(m[2])
-        }
-      } else if (!line.startsWith('#')) changed++
+function parseLog(out: string, remotes: string[]): Line[] {
+  const lines: Line[] = []
+  for (const raw of out.split(/\r?\n/)) {
+    if (!raw.trim()) continue
+    const at = raw.indexOf(RS)
+    if (at < 0) {
+      lines.push({ graph: raw.trimEnd() })
+      continue
     }
-    t.changed = changed
-  } catch {
-    // Leave its status unknown.
+    const [hash = '', d = '', subject = '', age = ''] = raw.slice(at + 1).split(US)
+    lines.push({ graph: raw.slice(0, at), hash, refs: parseRefs(d, remotes), subject, age })
   }
+  return lines
 }
 
 async function refresh($: EngineInterface) {
@@ -100,21 +83,30 @@ async function refresh($: EngineInterface) {
       view = { kind: 'none', why: 'This session’s folder is not in a git repository.' }
       return
     }
-    const here = top.stdout.trim()
-    const list = await $.process.run(['git', 'worktree', 'list', '--porcelain'], { cwd, timeoutMs: 10_000 })
-    if (list.exitCode !== 0) {
-      view = { kind: 'none', why: `git worktree list failed: ${list.stderr.trim().split('\n')[0] ?? ''}` }
+    const head = await $.process.run(['git', 'branch', '--show-current'], { cwd, timeoutMs: 10_000 })
+    const remote = await $.process.run(['git', 'remote'], { cwd, timeoutMs: 10_000 })
+    const remotes = remote.exitCode === 0 ? remote.stdout.split(/\r?\n/).filter(Boolean) : []
+    const args = ['git', '-c', 'core.quotepath=off', 'log', '--graph', '--color=never', `-n${LIMIT}`]
+    if (isAll) args.push('--all')
+    args.push(`--format=${RS}%h${US}%D${US}%s${US}%cr`)
+    const log = await $.process.run(args, { cwd, timeoutMs: 15_000 })
+    if (log.exitCode !== 0) {
+      const why = log.stderr.trim().split('\n')[0] ?? ''
+      view = { kind: 'none', why: /does not have any commits/.test(why) ? 'No commits yet.' : `git log failed: ${why}` }
       return
     }
-    const trees = parseList(list.stdout)
-    await Promise.all(trees.slice(0, MAX_STATUS).map(t => readStatus($, t)))
-    const main = trees[0]?.path ?? here
-    view = { kind: 'trees', repo: base(main), here, trees, at: await $.clock.now() }
+    view = {
+      kind: 'graph',
+      repo: base(top.stdout.trim()),
+      branch: head.stdout.trim(),
+      lines: parseLog(log.stdout, remotes),
+      isAll,
+    }
   } catch (err) {
     view = { kind: 'none', why: `Could not run git: ${String(err).split('\n')[0]}` }
   } finally {
     refreshing = false
-    if (view.kind === 'trees' && !autoOpened) {
+    if (view.kind === 'graph' && !autoOpened) {
       autoOpened = true
       void $.ui.open({ id: PANE, title: TITLE })
     }
@@ -126,10 +118,17 @@ async function refresh($: EngineInterface) {
   }
 }
 
+const REF_COLOR: Record<Ref['kind'], string> = {
+  head: '#9ece6a',
+  local: '#7dcfff',
+  remote: '#f7768e',
+  tag: '#e0af68',
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: COMMAND, description: 'Show the git worktrees of this repository in a pane' })
+    await $.command.register({ name: COMMAND, description: 'Show the commit graph of this repository in a pane' })
     // Opens the pane by itself where there is something to show.
     await refresh($)
     $.clock.every(60_000, () => refresh($))
@@ -139,7 +138,7 @@ export const register: Register = on => {
   on('command.run', { command: COMMAND }, async $ => {
     await refresh($)
     await $.ui.open({ id: PANE, title: TITLE })
-    return { text: view.kind === 'trees' ? `${view.trees.length} worktree(s) in ${view.repo}.` : view.why }
+    return { text: view.kind === 'graph' ? `Commit graph of ${view.repo}.` : view.why }
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -158,59 +157,78 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const refreshButton = (
-      <Button key="refresh" onPress={() => refresh($)}>
-        Refresh
-      </Button>
+    const buttons = (
+      <Box key="buttons" flexDirection="row" gap={1}>
+        <Button onPress={() => refresh($)}>Refresh</Button>
+        <Button
+          onPress={() => {
+            isAll = !isAll
+            return refresh($)
+          }}
+        >
+          {isAll ? 'Current branch only' : 'All branches'}
+        </Button>
+      </Box>
     )
     if (view.kind === 'none') {
       return (
         <Box flexDirection="column" gap={1}>
           <Text dimColor>{view.why}</Text>
-          {refreshButton}
+          {buttons}
         </Box>
       )
     }
-    const here = norm(view.here)
-    const rows = view.trees.map(t => {
-      const isHere = norm(t.path) === here
-      const name = t.isBare ? '(bare)' : t.branch ?? `detached ${t.head}`
-      const marks: string[] = []
-      if (t.changed) marks.push(`±${t.changed}`)
-      if (t.ahead) marks.push(`↑${t.ahead}`)
-      if (t.behind) marks.push(`↓${t.behind}`)
-      if (t.isLocked) marks.push('locked')
-      if (t.isPrunable) marks.push('missing')
-      return (
-        <Box key={t.path} flexDirection="column">
-          <Box flexDirection="row" gap={1}>
-            <Text color={isHere ? 'success' : undefined}>{isHere ? '●' : '○'}</Text>
-            <Text weight={isHere ? 'semibold' : 'regular'} wrap="truncate-middle">
-              {name}
-            </Text>
-            {t.changed === 0 && !t.ahead && !t.behind && !t.isLocked && !t.isPrunable ? (
-              <Text dimColor>clean</Text>
-            ) : (
-              <Text color="warning">{marks.join(' ')}</Text>
-            )}
-          </Box>
-          <Text dimColor mono wrap="truncate-start">
-            {'  '}
-            {t.path}
+
+    // The graph, one colored run per lane: git draws lane n at column 2n
+    // (its slants at the odd columns between).
+    const graph = (g: string) => {
+      const runs: { text: string; lane: number }[] = []
+      for (let i = 0; i < g.length; i++) {
+        const lane = Math.floor(i / 2)
+        const last = runs[runs.length - 1]
+        if (last && last.lane === lane) last.text += g[i]
+        else runs.push({ text: g[i] ?? '', lane })
+      }
+      return runs.map((r, i) => (
+        <Text key={`g${i}`} color={r.text.trim() ? LANES[r.lane % LANES.length] : undefined}>
+          {r.text}
+        </Text>
+      ))
+    }
+
+    const rows = view.lines.map((l, i) => {
+      if (!('hash' in l)) {
+        return (
+          <Text key={`l${i}`} mono wrap="clip">
+            {graph(l.graph)}
           </Text>
-        </Box>
+        )
+      }
+      return (
+        <Text key={`l${i}`} mono wrap="truncate-end">
+          {graph(l.graph)}
+          <Text dimColor>{l.hash} </Text>
+          {l.refs.map(r => (
+            <Text key={r.name} color={REF_COLOR[r.kind]} weight={r.kind === 'head' ? 'bold' : 'regular'}>
+              {r.kind === 'tag' ? `[${r.name}]` : `(${r.name})`}{' '}
+            </Text>
+          ))}
+          <Text>{l.subject}</Text>
+          <Text dimColor> · {l.age}</Text>
+        </Text>
       )
     })
+
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="row" gap={1}>
           <Text weight="semibold">{view.repo}</Text>
           <Text dimColor>
-            {view.trees.length} worktree{view.trees.length === 1 ? '' : 's'}
+            {view.branch ? `on ${view.branch}` : 'detached HEAD'} · {view.isAll ? 'all branches' : 'this branch'}
           </Text>
         </Box>
-        {rows}
-        {refreshButton}
+        {buttons}
+        <Box flexDirection="column">{rows}</Box>
       </Box>
     )
   })
