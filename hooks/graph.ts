@@ -7,6 +7,14 @@ export type Commit = { hash: string; parents: string[]; refs?: { name: string; k
 export type Edge = { from: number; to: number; lane: number }
 export type Row = { lane: number; top: Edge[]; bottom: Edge[] }
 
+const TRUNKS = ['main', 'master', 'dev', 'develop']
+
+export function preferredBranch(ref: { name: string; kind: string }) {
+  if (ref.kind === 'tag') return undefined
+  const name = ref.kind === 'remote' ? ref.name.replace(/^[^/]+\//, '') : ref.name
+  return TRUNKS.includes(name) || name.startsWith('dev/') ? name : undefined
+}
+
 // Reserve only visible first-parent chains. A shared ancestor belongs to
 // the higher-priority branch. Local names win over remote counterparts.
 function preferredLanes(commits: Commit[]) {
@@ -14,15 +22,14 @@ function preferredLanes(commits: Commit[]) {
   const tips = new Map<string, Commit>()
   for (const c of commits) {
     for (const ref of c.refs ?? []) {
-      if (ref.kind === 'tag') continue
-      const remote = ref.kind === 'remote'
-      const name = remote ? ref.name.replace(/^[^/]+\//, '') : ref.name
-      if (!remote || !tips.has(name)) tips.set(name, c)
+      const name = preferredBranch(ref)
+      if (name && (ref.kind !== 'remote' || !tips.has(name))) tips.set(name, c)
     }
   }
   const preferred = new Map<string, number>()
   let count = 0
-  for (const name of ['main', 'master', 'dev', 'develop']) {
+  const devBranches = [...tips.keys()].filter(name => name.startsWith('dev/')).sort()
+  for (const name of [...TRUNKS, ...devBranches]) {
     let c = tips.get(name)
     if (!c || preferred.has(c.hash)) continue
     while (c && !preferred.has(c.hash)) {

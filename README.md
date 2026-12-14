@@ -10,7 +10,7 @@ Each commit shows:
 
 On the terminal, which draws no SVG, each row starts with a plain colored dot instead.
 
-The leftmost lanes prioritize `main`, `master`, `dev` and `develop`, in that order, when their tips are visible. Each follows the first parent until it joins a higher-priority branch. Local branches take precedence over remote copies. Commit order stays unchanged.
+The leftmost lanes prioritize `main`, `master`, `dev` and `develop`, in that order, when their tips are visible. Branches under `dev/` come next in alphabetical order, including remote branches such as `origin/dev/api`. Each follows the first parent until it joins a higher-priority branch. Local branches take precedence over remote copies. Commit order stays unchanged.
 
 Rows show up to two labels, with a +N count for additional refs. The checked-out branch has priority. On desktop and mobile, lane spacing shrinks at 7, 13 and 21 lanes. At 13 lanes, rows show one label and omit the author. At 21 lanes, they also omit the hash. The commit age stays visible.
 

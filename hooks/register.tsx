@@ -5,7 +5,7 @@
 // runs, once a minute, and on the pane's buttons.
 
 import type { EngineInterface, Register } from 'claude-code'
-import { layout, rowSvg, graphWidth, ROW_H, type Row } from './graph'
+import { layout, preferredBranch, rowSvg, graphWidth, ROW_H, type Row } from './graph'
 
 const PANE = 'git-graph'
 const TITLE = 'Git graph'
@@ -96,8 +96,7 @@ function parseRefs(d: string): Ref[] {
 
 function refPriority(ref: Ref) {
   if (ref.kind === 'head') return 0
-  const name = ref.kind === 'remote' ? ref.name.replace(/^[^/]+\//, '') : ref.name
-  if (ref.kind !== 'tag' && /^(main|master|dev|develop)$/.test(name)) return 1
+  if (preferredBranch(ref)) return 1
   return ref.kind === 'local' ? 2 : ref.kind === 'tag' ? 3 : 4
 }
 

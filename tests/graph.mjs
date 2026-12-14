@@ -58,3 +58,27 @@ test('spacing changes at the density thresholds and keeps HEAD clear of adjacent
     assert.ok(Number(radius) + Number(stroke) / 2 + 1 < step)
   }
 })
+
+test('dev/* lanes follow trunk branches in name order, including remote and nested names', () => {
+  const { rows } = layout([
+    commit('f', ['root'], 'feature/search'),
+    commit('z', ['root'], 'dev/z', 'head'),
+    commit('a', ['root'], 'upstream/dev/a/ui', 'remote'),
+    commit('d', ['root'], 'develop'),
+    commit('m', ['root'], 'main'),
+    commit('root', []),
+  ])
+  assert.deepEqual(rows.map(r => r.lane), [4, 3, 2, 1, 0, 0])
+})
+
+test('local dev/* wins over its remote copy, ignoring tags and similar prefixes', () => {
+  const { rows } = layout([
+    commit('r', ['root'], 'origin/dev/ui', 'remote'),
+    commit('t', ['root'], 'dev/tag', 'tag'),
+    commit('x', ['root'], 'devops/ui'),
+    commit('y', ['root'], 'feature/dev/ui'),
+    commit('d', ['root'], 'dev/ui'),
+    commit('root', []),
+  ])
+  assert.deepEqual(rows.map(r => r.lane), [1, 2, 2, 2, 0, 0])
+})
