@@ -72,6 +72,7 @@ async function fetchAll($: EngineInterface) {
     fetchNote = { error: `fetch failed: ${String(err).split('\n')[0]}` }
   } finally {
     fetching = false
+    $.ui.invalidate('ui.render')
     await refresh($)
   }
 }
@@ -107,8 +108,23 @@ const REF_PATH = {
   tag: 'M2 2h6l6 6-6 6-6-6ZM5 5h.2',
 }
 
+// Paths and titles are fixed strings, never repository data.
+function iconSvg(path: string, color: string, size: number, title = '') {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 16 16">` +
+    (title ? `<title>${title}</title>` : '') +
+    `<path d="${path}" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+}
+
 function refSvg(kind: Ref['kind']) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16"><path d="${REF_PATH[kind]}" fill="none" stroke="${REF_COLOR[kind]}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  return iconSvg(REF_PATH[kind], REF_COLOR[kind], 14)
+}
+
+const ACTIONS = {
+  fetch: { label: 'Fetch', glyph: '⇩', path: 'M8 2v8m-4-4 4 4 4-4M2 10v3h12v-3' },
+  fetching: { label: 'Fetching…', glyph: '…', path: 'M3 8h.3M8 8h.3M13 8h.3' },
+  refresh: { label: 'Refresh', glyph: '↻', path: 'M14 2v5h-5M14 7a6 6 0 1 0-1.2 4.7' },
+  all: { label: 'Show this branch', glyph: '⑂', path: REF_PATH.local },
+  current: { label: 'Show all branches', glyph: '│', path: 'M8 5v6M6 3a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6 13a2 2 0 1 0 4 0a2 2 0 1 0-4 0' },
 }
 
 function parseLog(out: string): Entry[] {
@@ -221,17 +237,25 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
+    const isDrawn = e.surface === 'desktop' || e.surface === 'mobile'
+    const Svg = isDrawn ? $.ui.resolve(e).Svg : undefined
+    const actionIcon = (action: keyof typeof ACTIONS) => {
+      const { label, glyph, path } = ACTIONS[action]
+      if (!Svg) return glyph
+      const color = action === 'current' ? REF_COLOR.head : action === 'fetching' ? REF_COLOR.tag : '#8295b5'
+      return <Svg source={iconSvg(path, color, 18, label)} alt={label} width={18} height={18} />
+    }
     const buttons = (
       <Box key="buttons" flexDirection="row" gap={1}>
-        <Button onPress={() => fetchAll($)}>{fetching ? '↓ Fetching…' : '↓ Fetch'}</Button>
-        <Button onPress={() => refresh($)}>↻ Refresh</Button>
+        <Button onPress={() => fetchAll($)}>{actionIcon(fetching ? 'fetching' : 'fetch')}</Button>
+        <Button onPress={() => refresh($)}>{actionIcon('refresh')}</Button>
         <Button
           onPress={() => {
             isAll = !isAll
             return refresh($)
           }}
         >
-          {isAll ? '⑂ This branch' : '⑂ All branches'}
+          {actionIcon(isAll ? 'all' : 'current')}
         </Button>
       </Box>
     )
@@ -247,9 +271,6 @@ export const register: Register = on => {
     const { entries, rows, lanes, head } = view
     const now = await $.clock.now()
     const width = graphWidth(lanes)
-    // The terminal draws no Svg: there each row's dot is a plain ● or ◉.
-    const isDrawn = e.surface === 'desktop' || e.surface === 'mobile'
-    const Svg = isDrawn ? $.ui.resolve(e).Svg : undefined
     // Terminal rows only have a single dot regardless of graph width.
     const compact = isDrawn && lanes > 12
     const dense = isDrawn && lanes > 20

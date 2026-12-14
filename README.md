@@ -14,7 +14,7 @@ The leftmost lanes prioritize `main`, `master`, `dev` and `develop`, in that ord
 
 Rows show up to two labels, with a +N count for additional refs. The checked-out branch has priority. On desktop and mobile, lane spacing shrinks at 7, 13 and 21 lanes. At 13 lanes, rows show one label and omit the author. At 21 lanes, they also omit the hash. The commit age stays visible.
 
-The pane shows the latest 80 commits. Its buttons: **Fetch** runs `git fetch --all --prune` so the remote branches are as on the server (the pane never fetches by itself), **Refresh** rereads the history, and a third switches between all branches and the current branch only.
+The pane shows the latest 80 commits. From left to right, the toolbar shows a download arrow, a circular arrow and a branch. The download arrow changes to dots while fetching. A single green line indicates current-branch mode on desktop and mobile. **Fetch** runs `git fetch --all --prune` so the remote branches are as on the server (the pane never fetches by itself), **Refresh** rereads the history, and a third switches between all branches and the current branch only.
 
 The pane opens by itself the first time the session is found inside a git repository. `/gitgraph` opens it again after you close it. It refreshes when a session starts, after each turn, after a command or worktree tool runs, once a minute, and on its Refresh button.
 
