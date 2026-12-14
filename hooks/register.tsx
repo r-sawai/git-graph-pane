@@ -78,27 +78,45 @@ async function fetchAll($: EngineInterface) {
 
 const base = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() ?? p
 
-// A ref is a remote one when it starts with a remote's name; local branch
-// names can hold a slash too (claude/xyz).
-function parseRefs(d: string, remotes: string[]): Ref[] {
+// Use Git's namespaces so origin/topic can also be a local branch.
+function parseRefs(d: string): Ref[] {
   const refs: Ref[] = []
-  for (const part of d.split(', ').map(s => s.trim()).filter(Boolean)) {
-    if (part.startsWith('HEAD -> ')) refs.push({ name: part.slice(8), kind: 'head' })
+  for (const part of d.split(', ')) {
+    if (!part) continue
+    if (part.startsWith('HEAD -> refs/heads/')) refs.push({ name: part.slice('HEAD -> refs/heads/'.length), kind: 'head' })
     else if (part === 'HEAD') refs.push({ name: 'HEAD', kind: 'head' })
-    else if (part.startsWith('tag: ')) refs.push({ name: part.slice(5), kind: 'tag' })
-    else if (remotes.some(r => part.startsWith(`${r}/`))) refs.push({ name: part, kind: 'remote' })
-    else refs.push({ name: part, kind: 'local' })
+    else if (part.startsWith('tag: refs/tags/')) refs.push({ name: part.slice('tag: refs/tags/'.length), kind: 'tag' })
+    else if (part.startsWith('refs/remotes/')) {
+      if (!part.endsWith('/HEAD')) refs.push({ name: part.slice('refs/remotes/'.length), kind: 'remote' })
+    } else refs.push({ name: part.replace(/^refs\/(heads\/)?/, ''), kind: 'local' })
   }
-  // origin/HEAD only repeats where the default branch is.
-  return refs.filter(r => !r.name.endsWith('/HEAD'))
+  return refs
 }
 
-function parseLog(out: string, remotes: string[]): Entry[] {
+function refPriority(ref: Ref) {
+  if (ref.kind === 'head') return 0
+  const name = ref.kind === 'remote' ? ref.name.replace(/^[^/]+\//, '') : ref.name
+  if (ref.kind !== 'tag' && /^(main|master|dev|develop)$/.test(name)) return 1
+  return ref.kind === 'local' ? 2 : ref.kind === 'tag' ? 3 : 4
+}
+
+const REF_PATH = {
+  head: 'M3 8l3 3 7-7',
+  local: 'M4 5v6M4 10c0-4 8 0 8-5M2 3a2 2 0 1 0 4 0a2 2 0 1 0-4 0M10 3a2 2 0 1 0 4 0a2 2 0 1 0-4 0M2 13a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
+  remote: 'M5 13a3.5 3.5 0 0 1-.6-7 4.5 4.5 0 0 1 8.7 1.3A3 3 0 0 1 12 13Z',
+  tag: 'M2 2h6l6 6-6 6-6-6ZM5 5h.2',
+}
+
+function refSvg(kind: Ref['kind']) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16"><path d="${REF_PATH[kind]}" fill="none" stroke="${REF_COLOR[kind]}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+}
+
+function parseLog(out: string): Entry[] {
   const entries: Entry[] = []
   for (const raw of out.split(/\r?\n/)) {
     if (!raw.includes(US)) continue
     const [hash = '', parents = '', d = '', subject = '', author = '', age = ''] = raw.split(US)
-    entries.push({ hash, parents: parents.split(' ').filter(Boolean), refs: parseRefs(d, remotes), subject, author, age })
+    entries.push({ hash, parents: parents.split(' ').filter(Boolean), refs: parseRefs(d), subject, author, age })
   }
   return entries
 }
@@ -130,21 +148,20 @@ async function refresh($: EngineInterface) {
       view = { kind: 'none', why: 'This session’s folder is not in a git repository.' }
       return
     }
-    const [branch, head, remote] = await Promise.all([
+    const [branch, head] = await Promise.all([
       run(['branch', '--show-current']),
       run(['rev-parse', 'HEAD']),
-      run(['remote']),
     ])
-    const remotes = remote.exitCode === 0 ? remote.stdout.split(/\r?\n/).filter(Boolean) : []
-    const args = ['log', '--topo-order', `-n${LIMIT}`, `--format=%H${US}%P${US}%D${US}%s${US}%an${US}%cr`]
-    if (isAll) args.push('--all')
+    const all = isAll
+    const args = ['log', '--decorate=full', '--topo-order', `-n${LIMIT}`, `--format=%H${US}%P${US}%D${US}%s${US}%an${US}%cr`]
+    if (all) args.push('--all')
     const log = await run(args)
     if (log.exitCode !== 0) {
       const why = log.stderr.trim().split('\n')[0] ?? ''
       view = { kind: 'none', why: /does not have any commits/.test(why) ? 'No commits yet.' : `git log failed: ${why}` }
       return
     }
-    const entries = parseLog(log.stdout, remotes)
+    const entries = parseLog(log.stdout)
     const { rows, width } = layout(entries)
     view = {
       kind: 'graph',
@@ -154,7 +171,7 @@ async function refresh($: EngineInterface) {
       entries,
       rows,
       lanes: width,
-      isAll,
+      isAll: all,
     }
   } catch (err) {
     view = { kind: 'none', why: `Could not run git: ${String(err).split('\n')[0]}` }
@@ -206,15 +223,15 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const buttons = (
       <Box key="buttons" flexDirection="row" gap={1}>
-        <Button onPress={() => fetchAll($)}>{fetching ? 'Fetching…' : 'Fetch'}</Button>
-        <Button onPress={() => refresh($)}>Refresh</Button>
+        <Button onPress={() => fetchAll($)}>{fetching ? '↓ Fetching…' : '↓ Fetch'}</Button>
+        <Button onPress={() => refresh($)}>↻ Refresh</Button>
         <Button
           onPress={() => {
             isAll = !isAll
             return refresh($)
           }}
         >
-          {isAll ? 'This branch' : 'All branches'}
+          {isAll ? '⑂ This branch' : '⑂ All branches'}
         </Button>
       </Box>
     )
@@ -233,10 +250,18 @@ export const register: Register = on => {
     // The terminal draws no Svg: there each row's dot is a plain ● or ◉.
     const isDrawn = e.surface === 'desktop' || e.surface === 'mobile'
     const Svg = isDrawn ? $.ui.resolve(e).Svg : undefined
+    // Terminal rows only have a single dot regardless of graph width.
+    const compact = isDrawn && lanes > 12
+    const dense = isDrawn && lanes > 20
+    const refLimit = compact ? 1 : 2
     const list = entries.map((c, i) => {
       const row = rows[i]
       if (!row) return null
       const isHead = c.hash === head
+      const refs = c.refs.length <= refLimit ? c.refs : [...c.refs]
+        .sort((a, b) => refPriority(a) - refPriority(b))
+        .slice(0, refLimit)
+      const hidden = c.refs.length - refs.length
       return (
         <Box
           key={c.hash}
@@ -252,27 +277,33 @@ export const register: Register = on => {
             <Text color={LANES[row.lane % LANES.length]}>{isHead ? '◉' : '●'}</Text>
           )}
           <Box flexDirection="row" alignItems="center" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
-            {c.refs.map(r => (
-              <Box key={r.name} flexShrink={0} paddingX={1} backgroundColor={`${REF_COLOR[r.kind]}26`}>
+            {refs.map(r => (
+              <Box key={`${r.kind}:${r.name}`} flexDirection="row" alignItems="center" gap={1} flexShrink={1} minWidth={0} paddingX={1} backgroundColor={`${REF_COLOR[r.kind]}26`}>
+                {Svg ? <Svg source={refSvg(r.kind)} alt={r.kind} width={14} height={14} /> : null}
                 <Text size="footnote" weight="medium" color={REF_COLOR[r.kind]} wrap="truncate-end">
-                  {r.kind === 'tag' ? `🏷 ${r.name}` : r.name}
+                  {Svg ? r.name : `${{ head: '✓', local: '⑂', remote: '☁', tag: '#' }[r.kind]} ${r.name}`}
                 </Text>
               </Box>
             ))}
+            {hidden > 0 ? <Text size="footnote" dimColor>{`+${hidden}`}</Text> : null}
             <Text wrap="truncate-end" weight={isHead ? 'semibold' : 'regular'}>
               {c.subject}
             </Text>
           </Box>
-          <Box flexShrink={0} flexDirection="row" gap={1}>
-            <Text size="footnote" dimColor wrap="truncate-end">
-              {c.author}
-            </Text>
+          <Box flexShrink={1} minWidth={0} flexDirection="row" gap={1}>
+            {compact ? null : (
+              <Text size="footnote" dimColor wrap="truncate-end">
+                {c.author}
+              </Text>
+            )}
             <Text size="footnote" dimColor mono tabular>
               {shortAge(c.age)}
             </Text>
-            <Text size="footnote" dimColor mono>
-              {c.hash.slice(0, 7)}
-            </Text>
+            {dense ? null : (
+              <Text size="footnote" dimColor mono>
+                {c.hash.slice(0, 7)}
+              </Text>
+            )}
           </Box>
         </Box>
       )
@@ -280,10 +311,10 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1}>
-        <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1}>
-          <Box flexDirection="row" alignItems="center" gap={1}>
-            <Text weight="semibold">{view.repo}</Text>
-            <Text size="footnote" dimColor>
+        <Box flexDirection={e.surface === "mobile" ? "column" : "row"} justifyContent="space-between" gap={1}>
+          <Box flexDirection="row" alignItems="center" gap={1} flexShrink={1} minWidth={0}>
+            <Text weight="semibold" wrap="truncate-end">{view.repo}</Text>
+            <Text size="footnote" dimColor wrap="truncate-end">
               {view.branch ? `on ${view.branch}` : 'detached HEAD'} · {view.isAll ? 'all branches' : 'this branch'}
             </Text>
             {fetchNote && 'error' in fetchNote ? (
@@ -298,7 +329,7 @@ export const register: Register = on => {
           </Box>
           {buttons}
         </Box>
-        <Box flexDirection="column">{list}</Box>
+        {entries.length ? <Box flexDirection="column">{list}</Box> : <Text dimColor>No commits yet.</Text>}
       </Box>
     )
   })

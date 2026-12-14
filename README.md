@@ -5,10 +5,14 @@ A Claude Code mod: a pane beside the chat showing the commit history of the sess
 Each commit shows:
 
 - its dot on its lane (a ring for the commit you have checked out)
-- branches and tags on it as pills: the checked-out branch green, other local branches blue, remote branches red, tags yellow
+- branches and tags on it as pills: a green check for the checked-out branch, blue branch icons for local branches, red clouds for remote branches and yellow tag icons for tags
 - the subject, then the author, how long ago, and the short hash
 
 On the terminal, which draws no SVG, each row starts with a plain colored dot instead.
+
+The leftmost lanes prioritize `main`, `master`, `dev` and `develop`, in that order, when their tips are visible. Each follows the first parent until it joins a higher-priority branch. Local branches take precedence over remote copies. Commit order stays unchanged.
+
+Rows show up to two labels, with a +N count for additional refs. The checked-out branch has priority. On desktop and mobile, lane spacing shrinks at 7, 13 and 21 lanes. At 13 lanes, rows show one label and omit the author. At 21 lanes, they also omit the hash. The commit age stays visible.
 
 The pane shows the latest 80 commits. Its buttons: **Fetch** runs `git fetch --all --prune` so the remote branches are as on the server (the pane never fetches by itself), **Refresh** rereads the history, and a third switches between all branches and the current branch only.
 
