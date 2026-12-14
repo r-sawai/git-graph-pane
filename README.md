@@ -10,7 +10,7 @@ Each commit shows:
 
 On the terminal, which draws no SVG, each row starts with a plain colored dot instead.
 
-The pane shows the latest 80 commits. A button switches between all branches and the current branch only.
+The pane shows the latest 80 commits. Its buttons: **Fetch** runs `git fetch --all --prune` so the remote branches are as on the server (the pane never fetches by itself), **Refresh** rereads the history, and a third switches between all branches and the current branch only.
 
 The pane opens by itself the first time the session is found inside a git repository. `/gitgraph` opens it again after you close it. It refreshes when a session starts, after each turn, after a command or worktree tool runs, once a minute, and on its Refresh button.
 

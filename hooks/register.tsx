@@ -49,6 +49,32 @@ let again = false
 // The pane opens by itself once, the first time a refresh finds a repository.
 // A pane the person then closes stays closed until they ask for it.
 let autoOpened = false
+// The Fetch button: whether a fetch runs, and what the last one came to.
+let fetching = false
+// The sandbox's time zone is unknown, so the note says how long ago, not a time.
+let fetchNote: { at: number } | { error: string } | undefined
+
+// Fetches every remote (pruning branches deleted there), then redraws, so the
+// remote branches in the graph are as on the server.
+async function fetchAll($: EngineInterface) {
+  if (fetching) return
+  fetching = true
+  fetchNote = undefined
+  $.ui.invalidate('ui.render')
+  try {
+    const cwd = await $.session.cwd()
+    const r = await $.process.run(['git', 'fetch', '--all', '--prune', '--quiet'], { cwd, timeoutMs: 120_000 })
+    fetchNote =
+      r.exitCode === 0
+        ? { at: await $.clock.now() }
+        : { error: `fetch failed: ${r.stderr.trim().split('\n').pop() ?? ''}` }
+  } catch (err) {
+    fetchNote = { error: `fetch failed: ${String(err).split('\n')[0]}` }
+  } finally {
+    fetching = false
+    await refresh($)
+  }
+}
 
 const base = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() ?? p
 
@@ -83,6 +109,11 @@ function shortAge(age: string) {
   if (!m) return age.replace(/ ago$/, '')
   const unit = { second: 's', minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'mo', year: 'y' }[m[2] ?? ''] ?? ''
   return `${m[1]}${unit}`
+}
+
+const sinceFetch = (ms: number) => {
+  const m = Math.floor(ms / 60_000)
+  return m < 1 ? 'just now' : m < 60 ? `${m}m ago` : `${Math.floor(m / 60)}h ago`
 }
 
 async function refresh($: EngineInterface) {
@@ -175,6 +206,7 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const buttons = (
       <Box key="buttons" flexDirection="row" gap={1}>
+        <Button onPress={() => fetchAll($)}>{fetching ? 'Fetching…' : 'Fetch'}</Button>
         <Button onPress={() => refresh($)}>Refresh</Button>
         <Button
           onPress={() => {
@@ -196,6 +228,7 @@ export const register: Register = on => {
     }
 
     const { entries, rows, lanes, head } = view
+    const now = await $.clock.now()
     const width = graphWidth(lanes)
     // The terminal draws no Svg: there each row's dot is a plain ● or ◉.
     const isDrawn = e.surface === 'desktop' || e.surface === 'mobile'
@@ -253,6 +286,15 @@ export const register: Register = on => {
             <Text size="footnote" dimColor>
               {view.branch ? `on ${view.branch}` : 'detached HEAD'} · {view.isAll ? 'all branches' : 'this branch'}
             </Text>
+            {fetchNote && 'error' in fetchNote ? (
+              <Text size="footnote" color="error" wrap="truncate-end">
+                · {fetchNote.error}
+              </Text>
+            ) : fetchNote ? (
+              <Text size="footnote" dimColor>
+                · fetched {sinceFetch(now - fetchNote.at)}
+              </Text>
+            ) : null}
           </Box>
           {buttons}
         </Box>
