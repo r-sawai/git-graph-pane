@@ -235,9 +235,11 @@ export const register: Register = on => {
     }
     const buttons = (
       <Box key="buttons" flexDirection="row" gap={1}>
-        <Button onPress={() => fetchAll($)}>{actionIcon(fetching ? 'fetching' : 'fetch')}</Button>
-        <Button onPress={() => refresh($)}>{actionIcon('refresh')}</Button>
+        <Button key="fetch" label={ACTIONS[fetching ? 'fetching' : 'fetch'].label} onPress={() => fetchAll($)}>{actionIcon(fetching ? 'fetching' : 'fetch')}</Button>
+        <Button key="refresh" label={ACTIONS.refresh.label} onPress={() => refresh($)}>{actionIcon('refresh')}</Button>
         <Button
+          key="branches"
+          label={ACTIONS[isAll ? 'all' : 'current'].label}
           onPress={() => {
             isAll = !isAll
             return refresh($)
