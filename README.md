@@ -33,3 +33,7 @@ claude plugin install git-graph-pane@git-graph-pane --scope user
 claude plugin marketplace update git-graph-pane
 claude plugin update git-graph-pane@git-graph-pane
 ```
+
+## License
+
+MIT. This is a personal project, provided as is, without support.

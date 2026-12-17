@@ -4,7 +4,7 @@ Reply to the user in Japanese.
 
 ## What this is
 
-A Claude Code mod (plugin with a hooks module) that shows the commit graph of the session's repository in a pane, drawn as SVG lanes. It is independent of `violet-ridge`. Its first version (as `worktree-pane`) listed worktrees.
+A Claude Code mod (plugin with a hooks module) that shows the commit graph of the session's repository in a pane, drawn as SVG lanes. Its first version (as `worktree-pane`) listed worktrees.
 
 | File | Role |
 | --- | --- |
@@ -26,7 +26,7 @@ A Claude Code mod (plugin with a hooks module) that shows the commit graph of th
 
 ## Constraints
 
-- The `claude` on PATH is an old CLI (2.1.289). Its validator rejects a mod that hooks events it does not know, and event names must be string literals. Stick to `session.start`, `turn.complete`, `tool.call`, `command.run`, `ui.render`.
+- Older Claude Code CLIs reject a mod that hooks events they do not know, and event names must be string literals. Stick to `session.start`, `turn.complete`, `tool.call`, `command.run`, `ui.render`.
 - The module has no Node or DOM. Use `$.process.run`, `$.clock`, `$.session`.
 - An Svg whose source changes may blink; keep each row's source stable when nothing changed.
 
