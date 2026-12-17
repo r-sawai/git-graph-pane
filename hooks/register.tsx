@@ -5,10 +5,11 @@
 // runs, once a minute, and on the pane's buttons.
 
 import type { EngineInterface, Register } from 'claude-code'
+import { shortAge, sinceFetch } from './age'
 import { layout, preferredBranch, rowSvg, graphWidth, ROW_H, type Row } from './graph'
 
 const PANE = 'git-graph'
-const TITLE = 'Git graph'
+const TITLE = 'Git グラフ'
 const COMMAND = 'gitgraph'
 // Tools that can commit, switch branches or move a worktree.
 const REFRESH_AFTER = new Set(['Bash', 'PowerShell', 'EnterWorktree', 'ExitWorktree'])
@@ -27,7 +28,7 @@ const REF_COLOR: Record<Ref['kind'], string> = {
 const US = '\x1f'
 
 type Ref = { name: string; kind: 'head' | 'local' | 'remote' | 'tag' }
-type Entry = { hash: string; parents: string[]; refs: Ref[]; subject: string; author: string; age: string }
+type Entry = { hash: string; parents: string[]; refs: Ref[]; subject: string; author: string; time: number }
 
 type View =
   | { kind: 'none'; why: string }
@@ -42,7 +43,7 @@ type View =
       isAll: boolean
     }
 
-let view: View = { kind: 'none', why: 'Reading…' }
+let view: View = { kind: 'none', why: '読み込み中…' }
 let isAll = true
 let refreshing = false
 let again = false
@@ -67,9 +68,9 @@ async function fetchAll($: EngineInterface) {
     fetchNote =
       r.exitCode === 0
         ? { at: await $.clock.now() }
-        : { error: `fetch failed: ${r.stderr.trim().split('\n').pop() ?? ''}` }
+        : { error: `fetch に失敗しました: ${r.stderr.trim().split('\n').pop() ?? ''}` }
   } catch (err) {
-    fetchNote = { error: `fetch failed: ${String(err).split('\n')[0]}` }
+    fetchNote = { error: `fetch に失敗しました: ${String(err).split('\n')[0]}` }
   } finally {
     fetching = false
     $.ui.invalidate('ui.render')
@@ -119,34 +120,21 @@ function refSvg(kind: Ref['kind']) {
 }
 
 const ACTIONS = {
-  fetch: { label: 'Fetch', glyph: '⇩', path: 'M8 2v8m-4-4 4 4 4-4M2 10v3h12v-3' },
-  fetching: { label: 'Fetching…', glyph: '…', path: 'M3 8h.3M8 8h.3M13 8h.3' },
-  refresh: { label: 'Refresh', glyph: '↻', path: 'M14 2v5h-5M14 7a6 6 0 1 0-1.2 4.7' },
-  all: { label: 'Show this branch', glyph: '⑂', path: REF_PATH.local },
-  current: { label: 'Show all branches', glyph: '│', path: 'M8 5v6M6 3a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6 13a2 2 0 1 0 4 0a2 2 0 1 0-4 0' },
+  fetch: { label: 'リモートを取得（fetch）', glyph: '⇩', path: 'M8 2v8m-4-4 4 4 4-4M2 10v3h12v-3' },
+  fetching: { label: '取得中…', glyph: '…', path: 'M3 8h.3M8 8h.3M13 8h.3' },
+  refresh: { label: '再読み込み', glyph: '↻', path: 'M14 2v5h-5M14 7a6 6 0 1 0-1.2 4.7' },
+  all: { label: '現在のブランチだけ表示', glyph: '⑂', path: REF_PATH.local },
+  current: { label: 'すべてのブランチを表示', glyph: '│', path: 'M8 5v6M6 3a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6 13a2 2 0 1 0 4 0a2 2 0 1 0-4 0' },
 }
 
 function parseLog(out: string): Entry[] {
   const entries: Entry[] = []
   for (const raw of out.split(/\r?\n/)) {
     if (!raw.includes(US)) continue
-    const [hash = '', parents = '', d = '', subject = '', author = '', age = ''] = raw.split(US)
-    entries.push({ hash, parents: parents.split(' ').filter(Boolean), refs: parseRefs(d), subject, author, age })
+    const [hash = '', parents = '', d = '', subject = '', author = '', time = ''] = raw.split(US)
+    entries.push({ hash, parents: parents.split(' ').filter(Boolean), refs: parseRefs(d), subject, author, time: Number(time) * 1000 })
   }
   return entries
-}
-
-// "3 hours ago" → "3h"
-function shortAge(age: string) {
-  const m = /^(\d+) (second|minute|hour|day|week|month|year)s? ago$/.exec(age)
-  if (!m) return age.replace(/ ago$/, '')
-  const unit = { second: 's', minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'mo', year: 'y' }[m[2] ?? ''] ?? ''
-  return `${m[1]}${unit}`
-}
-
-const sinceFetch = (ms: number) => {
-  const m = Math.floor(ms / 60_000)
-  return m < 1 ? 'just now' : m < 60 ? `${m}m ago` : `${Math.floor(m / 60)}h ago`
 }
 
 async function refresh($: EngineInterface) {
@@ -160,7 +148,7 @@ async function refresh($: EngineInterface) {
     const run = (args: string[]) => $.process.run(['git', '-c', 'core.quotepath=off', ...args], { cwd, timeoutMs: 15_000 })
     const top = await run(['rev-parse', '--show-toplevel'])
     if (top.exitCode !== 0) {
-      view = { kind: 'none', why: 'This session’s folder is not in a git repository.' }
+      view = { kind: 'none', why: 'このセッションのフォルダは git リポジトリではありません。' }
       return
     }
     const [branch, head] = await Promise.all([
@@ -168,12 +156,13 @@ async function refresh($: EngineInterface) {
       run(['rev-parse', 'HEAD']),
     ])
     const all = isAll
-    const args = ['log', '--decorate=full', '--topo-order', `-n${LIMIT}`, `--format=%H${US}%P${US}%D${US}%s${US}%an${US}%cr`]
+    const args = ['log', '--decorate=full', '--topo-order', `-n${LIMIT}`, `--format=%H${US}%P${US}%D${US}%s${US}%an${US}%ct`]
     if (all) args.push('--all')
     const log = await run(args)
     if (log.exitCode !== 0) {
       const why = log.stderr.trim().split('\n')[0] ?? ''
-      view = { kind: 'none', why: /does not have any commits/.test(why) ? 'No commits yet.' : `git log failed: ${why}` }
+      // Unlike its stderr, whether HEAD resolves does not depend on the git locale.
+      view = { kind: 'none', why: head.exitCode !== 0 ? 'まだコミットがありません。' : `git log に失敗しました: ${why}` }
       return
     }
     const entries = parseLog(log.stdout)
@@ -189,7 +178,7 @@ async function refresh($: EngineInterface) {
       isAll: all,
     }
   } catch (err) {
-    view = { kind: 'none', why: `Could not run git: ${String(err).split('\n')[0]}` }
+    view = { kind: 'none', why: `git を実行できませんでした: ${String(err).split('\n')[0]}` }
   } finally {
     refreshing = false
     if (view.kind === 'graph' && !autoOpened) {
@@ -207,7 +196,7 @@ async function refresh($: EngineInterface) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: COMMAND, description: 'Show the commit graph of this repository in a pane' })
+    await $.command.register({ name: COMMAND, description: 'このリポジトリのコミットグラフをペインに表示' })
     // Opens the pane by itself where there is something to show.
     await refresh($)
     $.clock.every(60_000, () => refresh($))
@@ -217,7 +206,7 @@ export const register: Register = on => {
   on('command.run', { command: COMMAND }, async $ => {
     await refresh($)
     await $.ui.open({ id: PANE, title: TITLE })
-    return { text: view.kind === 'graph' ? `Commit graph of ${view.repo}.` : view.why }
+    return { text: view.kind === 'graph' ? `${view.repo} のコミットグラフを表示しました。` : view.why }
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -317,7 +306,7 @@ export const register: Register = on => {
               </Text>
             )}
             <Text size="footnote" dimColor mono tabular>
-              {shortAge(c.age)}
+              {shortAge(now - c.time)}
             </Text>
             {dense ? null : (
               <Text size="footnote" dimColor mono>
@@ -335,7 +324,7 @@ export const register: Register = on => {
           <Box flexDirection="row" alignItems="center" gap={1} flexShrink={1} minWidth={0}>
             <Text weight="semibold" wrap="truncate-end">{view.repo}</Text>
             <Text size="footnote" dimColor wrap="truncate-end">
-              {view.branch ? `on ${view.branch}` : 'detached HEAD'} · {view.isAll ? 'all branches' : 'this branch'}
+              {view.branch || 'detached HEAD'} · {view.isAll ? 'すべてのブランチ' : '現在のブランチのみ'}
             </Text>
             {fetchNote && 'error' in fetchNote ? (
               <Text size="footnote" color="error" wrap="truncate-end">
@@ -343,13 +332,13 @@ export const register: Register = on => {
               </Text>
             ) : fetchNote ? (
               <Text size="footnote" dimColor>
-                · fetched {sinceFetch(now - fetchNote.at)}
+                · 取得: {sinceFetch(now - fetchNote.at)}
               </Text>
             ) : null}
           </Box>
           {buttons}
         </Box>
-        {entries.length ? <Box flexDirection="column">{list}</Box> : <Text dimColor>No commits yet.</Text>}
+        {entries.length ? <Box flexDirection="column">{list}</Box> : <Text dimColor>まだコミットがありません。</Text>}
       </Box>
     )
   })

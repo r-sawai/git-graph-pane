@@ -1,35 +1,50 @@
 # git-graph-pane
 
-A Claude Code mod: a pane beside the chat showing the commit history of the session's repository as a graph: each branch a colored lane, commits as dots, merges and branch-offs as curves.
+チャットの横にペインを開き、セッションのリポジトリのコミット履歴をグラフで表示する Claude Code の mod です。ブランチごとに色分けしたレーンを引き、コミットを点、マージや分岐を曲線で描きます。
 
-Each commit shows:
+各コミットの行には次のものが並びます。
 
-- its dot on its lane (a ring for the commit you have checked out)
-- branches and tags on it as pills: a green check for the checked-out branch, blue branch icons for local branches, red clouds for remote branches and yellow tag icons for tags
-- the subject, then the author, how long ago, and the short hash
+- レーン上の点（チェックアウト中のコミットはリング）
+- そのコミットを指すブランチとタグのラベル。チェックアウト中のブランチは緑のチェック、ローカルブランチは青のブランチアイコン、リモートブランチは赤の雲、タグは黄色のタグアイコンで表示します
+- 件名、作者、経過時間（「3分」「2時間」「5日」など）、短縮ハッシュ
 
-On the terminal, which draws no SVG, each row starts with a plain colored dot instead.
+SVG を描けないターミナルでは、各行の先頭に色付きの点だけを表示します。
 
-The leftmost lanes prioritize `main`, `master`, `dev` and `develop`, in that order, when their tips are visible. Branches under `dev/` come next in alphabetical order, including remote branches such as `origin/dev/api`. Each follows the first parent until it joins a higher-priority branch. Local branches take precedence over remote copies. Commit order stays unchanged.
+## 必要なもの
 
-Rows show up to two labels, with a +N count for additional refs. The checked-out branch has priority. On desktop and mobile, lane spacing shrinks at 7, 13 and 21 lanes. At 13 lanes, rows show one label and omit the author. At 21 lanes, they also omit the hash. The commit age stays visible.
+- mod（hooks モジュール付きのプラグイン）に対応した Claude Code
+- `git` コマンド
 
-The pane shows the latest 80 commits. From left to right, the toolbar shows a download arrow, a circular arrow and a branch. The download arrow changes to dots while fetching. A single green line indicates current-branch mode on desktop and mobile. **Fetch** runs `git fetch --all --prune` so the remote branches are as on the server (the pane never fetches by itself), **Refresh** rereads the history, and a third switches between all branches and the current branch only.
+デスクトップアプリとモバイルアプリではグラフを SVG で描き、ターミナルでは簡易表示になります。
 
-The pane opens by itself the first time the session is found inside a git repository. `/gitgraph` opens it again after you close it. It refreshes when a session starts, after each turn, after a command or worktree tool runs, once a minute, and on its Refresh button.
+左端のレーンには、表示範囲に先端があれば `main`、`master`、`dev`、`develop` をこの順で優先して置きます。その次に `dev/` 配下のブランチをアルファベット順に置きます（`origin/dev/api` のようなリモートブランチも含みます）。各ブランチは、優先度の高いブランチに合流するまで第一親をたどります。ローカルブランチはリモートのコピーより優先します。コミットの並び順は変えません。
 
-An unasked pane is only drawn on a wide enough window (144 columns, or 110 once you have opened it with `/gitgraph`). On a narrower window, use `/gitgraph`.
+ラベルは1行に2つまで表示し、それ以上は +N で件数を出します。チェックアウト中のブランチを優先して表示します。デスクトップとモバイルでは、レーンが 7、13、21 本に達すると間隔を詰めます。13 本からはラベルを1つにして作者を省き、21 本からはハッシュも省きます。経過時間は常に表示します。
 
-## Install
+表示するのは最新 80 コミットです。ツールバーには左から、ダウンロードの矢印、円形の矢印、ブランチのアイコンが並びます。ダウンロードの矢印は取得中は点の表示に変わり、現在のブランチだけを表示するモードのときはデスクトップとモバイルで緑の線が1本出ます。
+
+- **リモートを取得（fetch）**：`git fetch --all --prune` を実行し、リモートブランチをサーバーと同じ状態にします（ペインが勝手に fetch することはありません）
+- **再読み込み**：履歴を読み直します
+- **ブランチ表示の切り替え**：すべてのブランチと、現在のブランチだけの表示を切り替えます
+
+セッションが git リポジトリの中にあると初めて分かったとき、ペインは自動で開きます。閉じたあとは `/gitgraph` で再び開けます。セッション開始時、各ターンの終了後、コマンドやワークツリーのツールの実行後、1分ごと、再読み込みボタンを押したときに更新します。
+
+自動で開いたペインは、ウィンドウの幅が十分なときだけ描画します（144 列以上。一度 `/gitgraph` で開いたあとは 110 列以上）。幅が狭いときは `/gitgraph` を使ってください。
+
+## インストール
 
 ```
 claude plugin marketplace add r-sawai/git-graph-pane
 claude plugin install git-graph-pane@git-graph-pane --scope user
 ```
 
-## Update
+## 更新
 
 ```
 claude plugin marketplace update git-graph-pane
 claude plugin update git-graph-pane@git-graph-pane
 ```
+
+## ライセンス
+
+MIT ライセンスです。個人プロジェクトのため、現状のまま提供し、サポートは行いません。

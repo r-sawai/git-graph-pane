@@ -1,4 +1,4 @@
-// Run with Node 24 or newer: node --test tests/graph.mjs
+// Run with Node 22.18 or newer: node --test tests/graph.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { layout, graphWidth, rowSvg } from '../hooks/graph.ts'
@@ -81,4 +81,20 @@ test('local dev/* wins over its remote copy, ignoring tags and similar prefixes'
     commit('root', []),
   ])
   assert.deepEqual(rows.map(r => r.lane), [1, 2, 2, 2, 0, 0])
+})
+
+import { shortAge, sinceFetch } from '../hooks/age.ts'
+
+test('ages are short and Japanese, whatever the git locale', () => {
+  const min = 60_000, hour = 60 * min, day = 24 * hour
+  assert.equal(shortAge(30_000), '今')
+  assert.equal(shortAge(5 * min), '5分')
+  assert.equal(shortAge(3 * hour), '3時間')
+  assert.equal(shortAge(13 * day), '13日')
+  assert.equal(shortAge(21 * day), '3週')
+  assert.equal(shortAge(90 * day), '3か月')
+  assert.equal(shortAge(800 * day), '2年')
+  assert.equal(sinceFetch(10_000), 'たった今')
+  assert.equal(sinceFetch(3 * min), '3分前')
+  assert.equal(sinceFetch(2 * hour), '2時間前')
 })
